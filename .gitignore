@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.tsbuild/
+*.tsbuildinfo
+.env
+.env.local
+frontend/.env
+*.log
+.DS_Store
+
+# dataset do Kaggle baixado localmente para rodar `npm run ingest` — não deve ir pro repositório
+*.csv
+
+# configuração local do assistente de IA usado para desenvolver este projeto — não é parte da aplicação
+.claude/

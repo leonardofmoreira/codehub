@@ -1,0 +1,66 @@
+services:
+  # Postgres 16 + extensão pgvector já compilada na imagem. Usamos a imagem
+  # oficial do mantenedor do pgvector em vez de instalar a extensão manualmente
+  # sobre a imagem `postgres` padrão — evita reinventar um Dockerfile de banco.
+  db:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-codehub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-codehub}
+      POSTGRES_DB: ${POSTGRES_DB:-codehub}
+    ports:
+      - "5432:5432"
+    volumes:
+      - codehub_pg_data:/var/lib/postgresql/data
+      # Montado como init script: roda automaticamente na criação do volume (primeiro
+      # boot), habilitando a extensão vector e criando o schema sem passo manual.
+      # Em boots subsequentes (volume já existente) isso é ignorado pelo Postgres —
+      # por isso `npm run migrate` continua sendo o caminho idempotente e explícito.
+      - ./backend/src/db/migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-codehub} -d ${POSTGRES_DB:-codehub}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    # @tensorflow/tfjs-node só tem binário nativo pré-compilado oficial para
+    # linux/amd64 (não existe build oficial para linux/arm64). Sem isso, em Macs
+    # Apple Silicon (arm64) o Docker builda a imagem para arm64 por padrão e o
+    # addon nativo do TensorFlow falha ao carregar em runtime (ERR_DLOPEN_FAILED).
+    # Forçamos amd64 aqui; o Docker Desktop emula via Rosetta (macOS) ou QEMU
+    # (Linux/Windows) — mais lento para buildar, mas funcional. Em hosts que já
+    # são amd64 nativamente, isso não tem custo de emulação.
+    platform: linux/amd64
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      # Aponta para o serviço `db` pelo nome do serviço (resolução DNS interna do
+      # compose), não `localhost` — dentro da rede do compose, cada serviço é um host.
+      DATABASE_URL: postgresql://${POSTGRES_USER:-codehub}:${POSTGRES_PASSWORD:-codehub}@db:5432/${POSTGRES_DB:-codehub}
+      LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-sonnet-5}
+      ANTHROPIC_MAX_TOKENS: ${ANTHROPIC_MAX_TOKENS:-1024}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SEMANTIC_SEARCH_TOP_K: ${SEMANTIC_SEARCH_TOP_K:-5}
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3001/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  codehub_pg_data:
